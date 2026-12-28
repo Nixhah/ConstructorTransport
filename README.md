@@ -1,0 +1,45 @@
+# BARcontransai
+
+A widget for [Beyond All Reason](https://www.beyondallreason.info/) that makes light transports useful as constructor
+taxis. Tell a light transport to **guard** a constructor, and it carries the constructor between its queued jobs.
+
+- **Only when it pays:** it compares walking time with the whole flight, pickup and landing included. For jobs close
+  together the constructor just walks.
+- **Good landing spots:** in build range of the job, off the spots you are about to build on, and where possible in range
+  of the next job too.
+- **Reaches everything:** jobs on plateaus or islands that cannot be reached on foot are flown to.
+- **You stay in charge:** any order to the transport takes it back. New orders for the constructor are followed, also in
+  the air. The queue survives the flight, including orders that target a unit, which are normally lost.
+
+Works for ground constructors, rez bots and similar builders that a light transport can lift (Atlas, Hercules and the
+Legion light transport), with the default transports and with the experimental tractor beams. Not for commanders, which
+are too heavy, or for constructors of allies.
+
+## Results
+
+Four wind turbines in a row, bot constructor, time until everything is built, in the headless engine (All That Glitters):
+
+| Distance between jobs | Walking | Carried |
+| --- | --- | --- |
+| 100 | 89 s | 89 s (no flights) |
+| 350 | 121 s | 99 s |
+| 700 | 159 s | 111 s |
+
+**Status: tested in the headless engine, not yet in real play.**
+
+## Install
+
+Copy `unit_transport_guard_constructor.lua` into `LuaUI/Widgets/` in your BAR data folder and start a game. For the Linux
+flatpak that is `~/.var/app/info.beyondallreason.bar/data/LuaUI/Widgets/`. To go back, delete the file.
+
+Then select a light transport, press the guard key and click a constructor.
+
+Some online games do not allow widgets that control units. The widget does not load there.
+
+## Settings
+
+The numbers at the top of the file can be changed, such as `MIN_SAVING`, the seconds a flight has to save.
+
+## License
+
+GPL v2 or later.

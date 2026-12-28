@@ -1,0 +1,36 @@
+# BARcontransai: agent instructions
+
+## Goal
+
+A Beyond All Reason (BAR) widget: a light transport that guards a constructor carries it between queued jobs, to minimize
+travel time. The widget is `unit_transport_guard_constructor.lua`; the comment at its top explains the design.
+
+## Rules
+
+- **Never push** or otherwise change the remote. The user does all pushes.
+- The user allows access to the BAR files outside `~/code` for this project:
+  `~/.var/app/info.beyondallreason.bar`. Treat them as read only unless the user asks for an install.
+- Another agent works on another BAR widget (`../areamexfix`). Do not change its files or stop its processes.
+- This repo is public. Keep names, emails, replays and absolute home paths out of it.
+
+## Facts that are easy to get wrong
+
+- The engine clears the queue of a unit that is set down, unless `WAIT` is in front (`CUnit::DetachUnit`). BAR's
+  `Preserve Commands` widget then gives back only orders with 3 or more parameters, so ours gives the full queue again a
+  frame later.
+- `WAIT` toggles. Never give it twice before the first has arrived (`grace`).
+- `Spring.TestMoveOrder` is false for everything out of sight. Landing spots are judged by slope and depth.
+- `RequestPath` leads to the middle of the job, but builders stop when in range.
+- With the `beta_tractorbeam` modoption (off by default) load orders are replaced by `GameCMD.TRANSPORT_LOAD_UNIT`. An
+  unload inserted while the load is still queued makes the transport pick the unit up again.
+- User widgets are sandboxed, and do not load with `control = true` if the game forbids unit control. Do not work around it.
+
+## Testing
+
+- `tools/extract_game.py .local/game '\.lua$'` extracts the installed game's Lua for reading.
+- `tests/run.sh .local/out ["Map"] ["beta_tractorbeam=1;"]` runs `tests/guard_test.lua` in the real engine, about 40 s.
+  Scenarios run side by side in strips of the map. Run it with and without tractor beams after every change.
+  "Sky Isle v1.1.1" and "Supreme Isthmus v2.1" also cover jobs that cannot be reached on foot.
+- `WIDGET=path` tests another version, such as one with `MIN_SAVING = -20`, which flies nearly always.
+- **One engine at a time**, about 4 GB each. The script refuses to start next to another one.
+- `BLOCKED` in the results means the test picked a bad spot, not that the widget failed.
