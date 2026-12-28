@@ -11,8 +11,8 @@ taxis. Tell a light transport to **guard** a constructor, and it carries the con
 - **You stay in charge:** any order to the transport takes it back. New orders for the constructor are followed, also in
   the air. The queue survives the flight, including orders that target a unit, which are normally lost.
 
-Works for ground constructors, rez bots and similar builders that a light transport can lift (Atlas, Hercules and the
-Legion light transport), with the default transports and with the experimental tractor beams. Not for commanders, which
+Works for ground constructors, rez bots and similar builders that a light transport can lift (Stork, Hercules
+and Aeolus), with the default transports and with the experimental tractor beams. Not for commanders, which
 are too heavy, or for constructors of allies.
 
 ## Results
@@ -25,7 +25,8 @@ Four wind turbines in a row, bot constructor, time until everything is built, in
 | 350 | 121 s | 99 s |
 | 700 | 159 s | 111 s |
 
-**Status: tested in the headless engine, not yet in real play.**
+**Status: tested in the headless engine with the Stork and Armada's T1 bot and vehicle constructors, on three maps. Not yet
+tested in real play or with network delay.**
 
 ## Install
 
