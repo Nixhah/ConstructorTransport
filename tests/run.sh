@@ -14,7 +14,10 @@ data=$out/.data; mkdir -p "$data/cache" "$out/LuaUI/Widgets" "$out/LuaUI/Config"
 for d in packages pool maps rapid; do ln -sfn "$bar/$d" "$data/$d"; done
 for d in base AI; do ln -sfn "$engine/$d" "$data/$d"; done
 rm -f "$out"/LuaUI/Config/guard_test.txt
-cp "$here/guard_test.lua" "$out/LuaUI/Widgets/"
+# FACTION=cor or leg tests that side's units; SPEED=60 delays orders by more game time, like a slow connection
+case ${FACTION:-arm} in arm) air=armatlas ;; cor) air=corvalk ;; leg) air=leglts ;; esac
+sed -e "s/armatlas/$air/g; s/arm\(ck\|cv\|win\)\b/${FACTION:-arm}\1/g; s/^local SPEED = .*/local SPEED = ${SPEED:-15}/" \
+  "$here/guard_test.lua" > "$out/LuaUI/Widgets/guard_test.lua"
 cp "${WIDGET:-$here/../unit_transport_guard_constructor.lua}" "$out/LuaUI/Widgets/unit_transport_guard_constructor.lua"
 cat > "$out/script.txt" <<X
 [game]

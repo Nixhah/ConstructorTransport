@@ -31,6 +31,7 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
 - `tests/run.sh .local/out ["Map"] ["beta_tractorbeam=1;"]` runs `tests/guard_test.lua` in the real engine, about 40 s.
   Scenarios run side by side in strips of the map. Run it with and without tractor beams after every change.
   "Sky Isle v1.1.1" and "Supreme Isthmus v2.1" also cover jobs that cannot be reached on foot.
+- `FACTION=cor` or `FACTION=leg` (with `"experimentallegionfaction=1;"`) tests the other sides, `SPEED=60` delays orders.
 - `WIDGET=path` tests another version, such as one with `MIN_SAVING = -20`, which flies nearly always.
 - **One engine at a time**, about 4 GB each. The script refuses to start next to another one.
 - `BLOCKED` in the results means the test picked a bad spot, not that the widget failed.

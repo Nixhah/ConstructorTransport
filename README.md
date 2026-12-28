@@ -25,8 +25,8 @@ Four wind turbines in a row, bot constructor, time until everything is built, in
 | 350 | 121 s | 99 s |
 | 700 | 159 s | 111 s |
 
-**Status: tested in the headless engine with the Stork and Armada's T1 bot and vehicle constructors, on three maps. Not yet
-tested in real play or with network delay.**
+**Status: tested in the headless engine with the T1 constructors and light transports of all three factions, on three
+maps. Not yet tested in real play.**
 
 ## Install
 
