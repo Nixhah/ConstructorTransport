@@ -1,4 +1,4 @@
-# BARcontransai
+# Constructor Transport Improvements
 
 A widget for [Beyond All Reason](https://www.beyondallreason.info/) that makes light transports useful as constructor
 taxis. **Right-click a constructor** with a light transport to guard it, and the transport carries the constructor between its queued jobs.
