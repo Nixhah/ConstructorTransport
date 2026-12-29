@@ -20,6 +20,7 @@ local lane ---@type Lane the one whose coroutine is running
 local out, setup
 local flights = {}
 local finishedAll = false
+local pointless = 0 -- lifted and set down in the same place
 local cleaning = {} ---@type table<integer, boolean> destroyed on purpose
 
 local function log(...)
@@ -128,9 +129,6 @@ local function row(con, count, gap)
 	for i = 1, count do
 		build(con, "armwin", lane.x + gap * i, lane.z, i > 1)
 	end
-	if count == 1 then -- the last job is never flown to
-		Spring.GiveOrderToUnit(con, CMD.MOVE, { lane.x + gap, Spring.GetGroundHeight(lane.x + gap, lane.z + 100), lane.z + 100 }, { "shift" })
-	end
 end
 
 local function race(conName, count, gap)
@@ -193,42 +191,25 @@ local scenarios = {
 		local _, trips = race("armck", 4, 100)
 		check("no flights between close jobs", trips == 0, trips .. " trips")
 	end,
-	-- the last job is walked to, so that the constructor can be selected and given more
+	-- the last job is flown to as well, and then the constructor is left there to be given more
 	function()
 		local con = spawn("armck", lane.x, lane.z)
 		local transport = guarded(con)
 		build(con, "armwin", lane.x + 900, lane.z)
-		wait(30)
+		waitUntil(function()
+			return lane.unloads == 1
+		end, 1500)
+		check("last job is flown to", lane.unloads == 1, lane.loads .. " loads")
 		waitUntil(function()
 			return idle(con)
 		end, 3000)
-		check("last job is walked to", lane.loads == 0, string.format("%d loads, %d built", lane.loads, lane.finished))
-
-		-- also with something to clear away first, which the engine turns into two orders
-		local x, z = lane.x + 900, lane.z + 200
-		Spring.GiveOrderToUnit(con, CMD.MOVE, { lane.x, Spring.GetGroundHeight(lane.x, lane.z), lane.z }, {})
-		Spring.GiveOrderToUnit(transport, CMD.STOP, {}, {})
+		wait(300)
+		check("stays down after the last job", lane.loads == 1 and lane.finished == 1 and idle(con), string.format("%d loads, %d built", lane.loads, lane.finished))
+		build(con, "armwin", lane.x + 2100, lane.z)
 		waitUntil(function()
-			return idle(con) and math.diag((Spring.GetUnitPosition(con)) - lane.x, 0) < 60
-		end, 3000)
-		lane.loads = 0
-		Spring.GiveOrderToUnit(transport, CMD.GUARD, { con }, {})
-		wait(120)
-		Spring.SendCommands(string.format("give 1 armllt_dead %d @%d,%d,%d", Spring.GetMyTeamID(), x, Spring.GetGroundHeight(x, z), z))
-		waitUntil(function()
-			return #Spring.GetFeaturesInCylinder(x, z, 40) > 0
-		end, 300)
-		local wrecks = #Spring.GetFeaturesInCylinder(x, z, 40)
-		build(con, "armwin", x, z)
-		wait(60)
-		local first = firstOrder(con)
-		waitUntil(function()
-			return idle(con)
-		end, 3000)
-		if wrecks == 0 then
-			log("SKIP\tanother lane cleared the wreck away")
-		end
-		check("last job with a wreck on it is walked to", lane.loads == 0, string.format("%d loads, %d wrecks, first order %s", lane.loads, wrecks, tostring(first)))
+			return lane.unloads == 2
+		end, 1500)
+		check("picks up again for a new job", lane.unloads == 2, lane.loads .. " loads")
 
 		-- right click: the widget is loaded a second time to ask it directly, as there is no mouse here
 		local env = setmetatable({ WG = WG, widgetHandler = {} }, { __index = getfenv(1) })
@@ -239,6 +220,24 @@ local scenarios = {
 		check("right click elsewhere is unchanged", env:DefaultCommand("unit", transport) == nil and env:DefaultCommand("feature", 1) == nil and env:DefaultCommand() == nil)
 		env:SelectionChanged({ transport, con })
 		check("right click with other units selected is unchanged", env:DefaultCommand("unit", con) == nil)
+	end,
+	-- the job at hand is taken out of the queue
+	function()
+		local con = spawn("armck", lane.x, lane.z)
+		guarded(con)
+		build(con, "armwin", lane.x + 100, lane.z)
+		build(con, "armwin", lane.x + 1400, lane.z, true)
+		build(con, "armwin", lane.x + 2100, lane.z, true)
+		waitUntil(function()
+			return Spring.GetUnitIsBuilding(con)
+		end, 600)
+		wait(60)
+		local _, _, tag = Spring.GetUnitCurrentCommand(con, 1)
+		Spring.GiveOrderToUnit(con, CMD.REMOVE, { tag }, 0)
+		waitUntil(function()
+			return lane.loads > 0
+		end, 600)
+		check("picks up after a job was removed", lane.loads > 0, lane.loads .. " loads")
 	end,
 	-- buildings of all sizes: a constructor at work is left alone
 	function()
@@ -275,7 +274,6 @@ local scenarios = {
 		end
 		guarded(con)
 		build(con, "armwin", spot[1], spot[2])
-		Spring.GiveOrderToUnit(con, CMD.MOVE, { spot[1] + 60, Spring.GetGroundHeight(spot[1], spot[2]), spot[2] }, { "shift" })
 		wait(30)
 		waitUntil(function()
 			return idle(con)
@@ -373,6 +371,7 @@ local scenarios = {
 			return lane.loads == 1
 		end, 900)
 		wait(15)
+		lane.stopped = true
 		Spring.GiveOrderToUnit(con, CMD.STOP, {}, {})
 		waitUntil(function()
 			return lane.unloads == 1
@@ -462,6 +461,7 @@ local function main()
 			while scenarios[nextScenario] do
 				nextScenario = nextScenario + 1
 				lane.name = "scenario " .. nextScenario - 1
+				lane.stopped = nil
 				scenarios[nextScenario - 1]()
 				cleanUp()
 			end
@@ -470,6 +470,7 @@ local function main()
 end
 
 local function finish()
+	check("nobody is lifted for nothing", pointless == 0, pointless .. " times")
 	table.sort(flights)
 	for i = 1, #flights do
 		log("FLIGHT\t%s", flights[i])
@@ -581,6 +582,9 @@ function widget:UnitUnloaded(unitID)
 		l.unloads = l.unloads + 1
 		trace(unitID, "UNLOADED", 0)
 		local x, _, z = Spring.GetUnitPosition(unitID)
+		if math.diag(x - l.loadX, z - l.loadZ) < 80 and not l.stopped then
+			pointless = pointless + 1
+		end
 		flights[#flights + 1] = string.format("%s, frame %d\t", l.name, Spring.GetGameFrame()) .. string.format("ride %4d elmos in %.1f s\tpickup from %d elmos in %.1f s", math.diag(x - l.loadX, z - l.loadZ), (Spring.GetGameFrame() - l.loadedAt) / 30, math.diag(l.loadX - (l.fromX or 0), l.loadZ - (l.fromZ or 0)), (l.loadedAt - l.orderedAt) / 30) .. "\t" .. (l.path or "")
 	end
 end

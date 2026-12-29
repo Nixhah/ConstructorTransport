@@ -6,11 +6,11 @@ taxis. **Right-click a constructor** with a light transport to guard it, and the
 - **Only when it pays:** it compares walking time with the whole flight, pickup and landing included. For jobs close
   together the constructor just walks.
 - **Never in the way of work:** a constructor that is building, repairing or reclaiming is left alone until it is done.
-- **The last job is walked to:** passengers cannot be selected, so the constructor stays on the ground when only one job
-  is left, ready to be given more. If that job cannot be reached on foot, queue something after it.
+- **Stays down when done:** after the last job the constructor is left on the ground, ready to be given more.
 - **Good landing spots:** in build range of the job, off the spots you are about to build on, and where possible in range
   of the next job too.
 - **Reaches everything:** jobs on plateaus or islands that cannot be reached on foot are flown to.
+- **Forests:** it lands between the trees or in the nearest clearing. If that takes longer than walking, there is no flight.
 - **You stay in charge:** any order to the transport takes it back. New orders for the constructor are followed, also in
   the air. The queue survives the flight, including orders that target a unit, which are normally lost.
 
@@ -26,7 +26,7 @@ Four wind turbines in a row, bot constructor, time until everything is built, in
 | --- | --- | --- |
 | 100 | 89 s | 89 s (no flights) |
 | 350 | 121 s | 99 s |
-| 700 | 159 s | 122 s |
+| 700 | 159 s | 111 s |
 
 **Status: tested in the headless engine with the T1 constructors and light transports of all three factions, on three
 maps. Not yet tested in real play.**

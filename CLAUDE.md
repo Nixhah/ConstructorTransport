@@ -22,7 +22,10 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
   has arrived, or it is lifted again for an outdated job.
 - The engine puts a plain (not internal) reclaim order in front of a build order to clear a tree or wreck.
 - Right click with a transport means load in BAR. The user expects guard, so `DefaultCommand` changes it.
-- On the last job in the queue there must be no pickup, and never while the constructor works. The user asked for both.
+- Never pick up a constructor that works, nor one that has finished its last job. Do fly it *to* the last job: version 0.2
+  did not, and the user reported that as a bug.
+- Trees block landing. In a forest every simple spot near a job can be taken, so a landing spot is picked before the
+  pickup is ordered; without one the constructor walks.
 - `WAIT` toggles. Never give it twice before the first has arrived (`grace`).
 - `Spring.TestMoveOrder` is false for everything out of sight. Landing spots are judged by slope and depth.
 - `RequestPath` leads to the middle of the job, but builders stop when in range.

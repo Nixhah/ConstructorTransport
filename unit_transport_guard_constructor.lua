@@ -5,7 +5,7 @@ function widget:GetInfo()
 		name = "Transport Constructor Guard",
 		desc = "Light transports told to guard a constructor carry it between its queued jobs when that beats walking",
 		author = "Nixhah",
-		version = "0.2",
+		version = "0.3",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
 		layer = -3, -- its right click comes before the one of Tractor Beam Load (-2)
@@ -32,6 +32,8 @@ local PATH_LIFETIME = 150 -- frames a walking distance is remembered
 local PICKUP_TIMEOUT = 40 * 30 -- frames
 local RETRY_FRAMES = 8 * 30 -- before trying again after something went wrong
 local MAX_UNLOAD_TRIES = 4
+local MAX_REMAINING_WALK = 400 -- elmos to walk at most from a landing spot that is out of reach
+local NO_SPOT_FRAMES = 2 * 30 -- before looking for a landing spot again when there was none
 local LIGHT_TRANSPORT_MASS = 750
 local LOOKAHEAD = 12 -- orders of the constructor that are looked at
 
@@ -180,7 +182,7 @@ end
 ---@return Guard?
 local function readGuard(transportID)
 	local guard = { loads = {}, unloads = {} }
-	for i = 1, min(spGetUnitCommandCount(transportID) or 0, 8) do
+	for i = 1, spGetUnitCommandCount(transportID) or 0 do
 		local cmdID, _, tag, param1, param2 = spGetUnitCurrentCommand(transportID, i)
 		if cmdID == CMD_GUARD then
 			guard.target = param1
@@ -275,7 +277,6 @@ end
 ---@return Job? job
 ---@return Job? nextJob
 ---@return table[]? commands
----@return boolean? isLast nothing comes after the current job
 local function readJobs(constructorID, passenger)
 	local commands = spGetUnitCommands(constructorID, LOOKAHEAD)
 	if not commands then
@@ -286,22 +287,22 @@ local function readJobs(constructorID, passenger)
 		local command = commands[i]
 		if command.id == CMD_WAIT then
 			if i > 1 or not holds[constructorID] then
-				return job, nil, commands, false -- the player's own
+				return job, nil, commands -- the player's own
 			end
 		elseif not command.options.internal and not isClearing(command, commands[i + 1]) then -- the engine's own steps lead to the order behind them
 			local found = jobOf(command, passenger)
 			if job or not found then
-				return job, found, commands, false
+				return job, found, commands
 			end
 			job = found
 		end
 	end
-	return job, nil, commands, true
+	return job, nil, commands
 end
 
 ---Building, repairing, reclaiming or resurrecting right now: not to be disturbed.
 local function isWorking(unitID)
-	return Spring.GetUnitWorkerTask(unitID) ~= nil or Spring.GetUnitIsBuilding(unitID) ~= nil
+	return Spring.GetUnitWorkerTask(unitID) ~= nil
 end
 
 ---Matches the engine, which measures build range in 3D.
@@ -431,14 +432,14 @@ local function isClear(x, z, passenger, planned, constructorID, transportID)
 			return false
 		end
 	end
-	local margin = passenger.radius + 8
+	local margin = math.ceil(passenger.radius / 8) * 8 + 4 -- what the engine keeps clear, and a little more
 	for i = 1, #planned do
 		local spot = planned[i]
 		if abs(x - spot.x) < spot.halfX + margin and abs(z - spot.z) < spot.halfZ + margin then
 			return false
 		end
 	end
-	local units = Spring.GetUnitsInCylinder(x, z, margin + 8)
+	local units = Spring.GetUnitsInCylinder(x, z, margin)
 	for i = 1, #units do
 		local unitID = units[i]
 		if unitID ~= constructorID and unitID ~= transportID then
@@ -448,7 +449,7 @@ local function isClear(x, z, passenger, planned, constructorID, transportID)
 			end
 		end
 	end
-	local features = Spring.GetFeaturesInCylinder(x, z, margin + 8)
+	local features = Spring.GetFeaturesInCylinder(x, z, margin)
 	for i = 1, #features do
 		if Spring.GetFeatureBlocking(features[i]) then
 			return false
@@ -457,36 +458,59 @@ local function isClear(x, z, passenger, planned, constructorID, transportID)
 	return true
 end
 
----The place to set the constructor down: in reach of the job, soon there, and well placed for the job after it.
+---The place to set the constructor down: soon there, and well placed for the job after it.
+---In reach of the job, or in the closest clearing if there is no room for that, as in a forest.
+---@return number? x
+---@return number? z
+---@return number? remaining elmos left to walk from there
 local function pickDrop(transportID, transport, constructorID, passenger, job, nextJob, commands)
 	local fromX, _, fromZ = spGetUnitPosition(transportID)
 	local planned = plannedBuildings(commands)
-	local radii
-	if job.reach > 0 then
-		radii = { job.reach * 0.85, job.reach * 0.6, job.reach * 0.4 }
-	else
-		radii = { 0, 24, 48 }
-	end
-	local bestX, bestZ, bestCost
-	for r = 1, #radii do
-		for step = 0, radii[r] == 0 and 0 or 23 do
-			local angle = step * math.pi / 12
-			local x, z = job.x + radii[r] * math.cos(angle), job.z + radii[r] * math.sin(angle)
-			local cost = distance2D(fromX, fromZ, x, z) / transport.speed
+	local bestX, bestZ, bestCost, bestRemaining
+
+	local function try(radius, steps)
+		for step = 0, radius == 0 and 0 or steps - 1 do
+			local angle = step * 2 * math.pi / steps
+			local x, z = job.x + radius * math.cos(angle), job.z + radius * math.sin(angle)
+			local inReach = isInReach(x, spGetGroundHeight(x, z), z, job)
+			local remaining = inReach and 0 or max(1, radius - job.reach)
+			local cost = distance2D(fromX, fromZ, x, z) / transport.speed + remaining / passenger.speed
 			if nextJob then
 				local walk = max(0, distance2D(x, z, nextJob.x, nextJob.z) - nextJob.reach * 0.9)
 				cost = cost + min(walk / passenger.speed, HANDLING_TIME)
 			end
 			if
 				(not bestCost or cost < bestCost)
-				and isInReach(x, spGetGroundHeight(x, z), z, job)
+				and (inReach or radius > job.reach)
 				and isClear(x, z, passenger, planned, constructorID, transportID)
 			then
-				bestX, bestZ, bestCost = x, z, cost
+				bestX, bestZ, bestCost, bestRemaining = x, z, cost, remaining
 			end
 		end
 	end
-	return bestX, bestZ
+
+	-- the usual places, then every gap in reach, then further and further out
+	if job.reach > 0 then
+		for _, share in ipairs({ 0.85, 0.6, 0.4 }) do
+			try(job.reach * share, 24)
+		end
+		if not bestX then
+			for share = 0.95, 0.2, -0.075 do
+				try(job.reach * share, 48)
+			end
+		end
+	else
+		for radius = 0, 48, 24 do
+			try(radius, 24)
+		end
+	end
+	for radius = job.reach + 24, job.reach + MAX_REMAINING_WALK, 24 do
+		if bestX then
+			break
+		end
+		try(radius, 32)
+	end
+	return bestX, bestZ, bestRemaining
 end
 
 ---A place to set the constructor down close to where the transport is now.
@@ -599,9 +623,9 @@ local function updatePickup(transportID, trip, guard, frame)
 	end
 	local working = isWorking(constructorID)
 	if working or (frame + transportID) % CHECK_FRAMES == 0 then
-		local job, nextJob, _, isLast = readJobs(constructorID, passenger)
+		local job, nextJob = readJobs(constructorID, passenger)
 		local x, y, z = spGetUnitPosition(constructorID)
-		if working or not job or isLast or isInReach(x, y, z, job) then
+		if working or not job or isInReach(x, y, z, job) then
 			-- also cancels a load that has not arrived yet: it is seen in the queue later
 			if #guard.loads > 0 then
 				removeTags(transportID, guard.loads)
@@ -722,14 +746,23 @@ local function findWork(frame)
 					and not Spring.GetUnitIsBeingBuilt(constructorID)
 					and not Spring.GetUnitIsStunned(constructorID)
 					and not isWorking(constructorID)
+					and not Spring.GetUnitIsBeingBuilt(transportID)
 					and canCarry(transportID, transport, constructorID, passenger)
 				then
-					-- a passenger cannot be selected, so on its last job it stays down to be given more
-					local job, nextJob, _, isLast = readJobs(constructorID, passenger)
+					local job, nextJob, commands = readJobs(constructorID, passenger)
 					local saving = job
-						and not isLast
 						and not wasJustDelivered(constructorID, job, frame)
 						and savingOf(transportID, transport, constructorID, passenger, job, nextJob)
+					if saving then
+						-- no pickup without a place to go: only the walk that is left can spoil it
+						local x, _, remaining =
+							pickDrop(transportID, transport, constructorID, passenger, job, nextJob, commands)
+						saving = x and (remaining == 0 or saving < HUGE) and saving - remaining / passenger.speed
+						if not saving or saving < MIN_SAVING then
+							saving = nil
+							coolDown[constructorID] = frame + NO_SPOT_FRAMES
+						end
+					end
 					if saving and (not best[constructorID] or saving > best[constructorID].saving) then
 						best[constructorID] = { transportID = transportID, saving = saving, jobKey = job.key }
 					end
