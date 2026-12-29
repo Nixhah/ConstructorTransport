@@ -5,10 +5,10 @@ function widget:GetInfo()
 		name = "Transport Constructor Guard",
 		desc = "Light transports told to guard a constructor carry it between its queued jobs when that beats walking",
 		author = "Nixhah",
-		version = "0.1",
+		version = "0.2",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
-		layer = 0,
+		layer = -3, -- its right click comes before the one of Tractor Beam Load (-2)
 		enabled = true,
 		control = true, -- gives orders: not loaded in games that forbid unit control widgets
 	}
@@ -22,6 +22,7 @@ end
 --   BAR's Preserve Commands widget still rewrites the queue then, without orders that target a unit, so the whole
 --   queue is given again after it.
 
+local GUARD_ON_RIGHT_CLICK = true -- right click on a constructor guards it; false: loads it, as without this widget
 local MIN_SAVING = 2 -- seconds a flight has to save over walking
 local HANDLING_TIME = 5 -- seconds spent on descending, docking, setting down and speeding up
 local HOLD_DISTANCE = 260 -- elmos from the constructor at which it is told to stand still
@@ -152,6 +153,7 @@ local delivered = {} ---@type table<integer, { key: string?, frame: integer }> l
 local paths = {} ---@type table<integer, { key: string, expires: integer, length: number }> by constructor
 local selection = {} ---@type table<integer, boolean>
 local selectionCount = 0
+local onlyTransports = false -- nothing but light transports is selected
 local grace = 30 -- frames until an order has surely arrived
 
 local function distance2D(ax, az, bx, bz)
@@ -254,10 +256,26 @@ local function jobOf(command, passenger)
 	return { key = id .. ":" .. math.floor(x) .. ":" .. math.floor(z), x = x, z = z, reach = reach }
 end
 
+---The engine puts an order of its own in front of a build order to clear a tree or rock from the spot.
+local function isClearing(command, following)
+	if command.id ~= CMD_RECLAIM or #command.params ~= 1 or not following or following.id >= 0 or not following.params[3] then
+		return false
+	end
+	local featureID = command.params[1] - Game.maxUnits
+	if featureID < 0 or not Spring.ValidFeatureID(featureID) then
+		return false
+	end
+	local x, _, z = Spring.GetFeaturePosition(featureID)
+	local ud = UnitDefs[-following.id]
+	local margin = max(ud.xsize, ud.zsize) * 4 + (Spring.GetFeatureRadius(featureID) or 0) + 16
+	return abs(x - following.params[1]) < margin and abs(z - following.params[3]) < margin
+end
+
 ---The current job and the one after it, and the orders they come from.
 ---@return Job? job
 ---@return Job? nextJob
 ---@return table[]? commands
+---@return boolean? isLast nothing comes after the current job
 local function readJobs(constructorID, passenger)
 	local commands = spGetUnitCommands(constructorID, LOOKAHEAD)
 	if not commands then
@@ -268,17 +286,22 @@ local function readJobs(constructorID, passenger)
 		local command = commands[i]
 		if command.id == CMD_WAIT then
 			if i > 1 or not holds[constructorID] then
-				return job, nil, commands -- the player's own
+				return job, nil, commands, false -- the player's own
 			end
-		elseif not command.options.internal then -- the engine's own steps lead to the order behind them
+		elseif not command.options.internal and not isClearing(command, commands[i + 1]) then -- the engine's own steps lead to the order behind them
 			local found = jobOf(command, passenger)
 			if job or not found then
-				return job, found, commands
+				return job, found, commands, false
 			end
 			job = found
 		end
 	end
-	return job, nil, commands
+	return job, nil, commands, true
+end
+
+---Building, repairing, reclaiming or resurrecting right now: not to be disturbed.
+local function isWorking(unitID)
+	return Spring.GetUnitWorkerTask(unitID) ~= nil or Spring.GetUnitIsBuilding(unitID) ~= nil
 end
 
 ---Matches the engine, which measures build range in 3D.
@@ -549,7 +572,7 @@ end
 local function endTrip(transportID, retryAt)
 	local trip = trips[transportID]
 	trips[transportID] = nil
-	coolDown[trip.constructorID] = retryAt
+	coolDown[trip.constructorID] = retryAt or coolDown[trip.constructorID]
 	releaseHold(trip.constructorID)
 	if spValidUnitID(transportID) then
 		clearRepeated(transportID)
@@ -574,10 +597,11 @@ local function updatePickup(transportID, trip, guard, frame)
 		endTrip(transportID, frame + RETRY_FRAMES)
 		return
 	end
-	if (frame + transportID) % CHECK_FRAMES == 0 then
-		local job, nextJob = readJobs(constructorID, passenger)
+	local working = isWorking(constructorID)
+	if working or (frame + transportID) % CHECK_FRAMES == 0 then
+		local job, nextJob, _, isLast = readJobs(constructorID, passenger)
 		local x, y, z = spGetUnitPosition(constructorID)
-		if not job or isInReach(x, y, z, job) then
+		if working or not job or isLast or isInReach(x, y, z, job) then
 			-- also cancels a load that has not arrived yet: it is seen in the queue later
 			if #guard.loads > 0 then
 				removeTags(transportID, guard.loads)
@@ -697,10 +721,13 @@ local function findWork(frame)
 					and not restores[constructorID]
 					and not Spring.GetUnitIsBeingBuilt(constructorID)
 					and not Spring.GetUnitIsStunned(constructorID)
+					and not isWorking(constructorID)
 					and canCarry(transportID, transport, constructorID, passenger)
 				then
-					local job, nextJob = readJobs(constructorID, passenger)
+					-- a passenger cannot be selected, so on its last job it stays down to be given more
+					local job, nextJob, _, isLast = readJobs(constructorID, passenger)
 					local saving = job
+						and not isLast
 						and not wasJustDelivered(constructorID, job, frame)
 						and savingOf(transportID, transport, constructorID, passenger, job, nextJob)
 					if saving and (not best[constructorID] or saving > best[constructorID].saving) then
@@ -811,6 +838,8 @@ function widget:GameFrame(frame)
 		restores[constructorID] = nil
 		if spValidUnitID(constructorID) then
 			restoreQueue(constructorID, commands)
+			-- until this arrives, Preserve Commands may have put back orders from before the flight
+			coolDown[constructorID] = max(coolDown[constructorID] or 0, frame + grace)
 		end
 	end
 	if frame % 60 == 0 then
@@ -850,8 +879,23 @@ end
 
 function widget:SelectionChanged(units)
 	selection, selectionCount = {}, #units
+	onlyTransports = #units > 0
 	for i = 1, #units do
 		selection[units[i]] = true
+		onlyTransports = onlyTransports and lightTransport[spGetUnitDefID(units[i])] ~= nil
+	end
+end
+
+function widget:DefaultCommand(targetType, targetID)
+	if
+		GUARD_ON_RIGHT_CLICK
+		and onlyTransports
+		and targetType == "unit"
+		and constructor[spGetUnitDefID(targetID)]
+		and Spring.GetUnitTeam(targetID) == myTeamID
+		and not Spring.GetUnitIsBeingBuilt(targetID)
+	then
+		return CMD_GUARD
 	end
 end
 

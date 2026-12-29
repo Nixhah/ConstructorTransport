@@ -18,6 +18,11 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
 - The engine clears the queue of a unit that is set down, unless `WAIT` is in front (`CUnit::DetachUnit`). BAR's
   `Preserve Commands` widget then gives back only orders with 3 or more parameters, so ours gives the full queue again a
   frame later.
+- That widget first puts back the queue from takeoff, for a frame or more. Do not act on a constructor's queue until ours
+  has arrived, or it is lifted again for an outdated job.
+- The engine puts a plain (not internal) reclaim order in front of a build order to clear a tree or wreck.
+- Right click with a transport means load in BAR. The user expects guard, so `DefaultCommand` changes it.
+- On the last job in the queue there must be no pickup, and never while the constructor works. The user asked for both.
 - `WAIT` toggles. Never give it twice before the first has arrived (`grace`).
 - `Spring.TestMoveOrder` is false for everything out of sight. Landing spots are judged by slope and depth.
 - `RequestPath` leads to the middle of the job, but builders stop when in range.
@@ -32,6 +37,8 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
   Scenarios run side by side in strips of the map. Run it with and without tractor beams after every change.
   "Sky Isle v1.1.1" and "Supreme Isthmus v2.1" also cover jobs that cannot be reached on foot.
 - `FACTION=cor` or `FACTION=leg` (with `"experimentallegionfaction=1;"`) tests the other sides, `SPEED=60` delays orders.
+- `tests/replay.sh .local/out REPLAY.sdfz` replays a recorded match and logs what transports did. Use it when the user
+  reports something from a game. Replay names are in UTC.
 - `WIDGET=path` tests another version, such as one with `MIN_SAVING = -20`, which flies nearly always.
 - **One engine at a time**, about 4 GB each. The script refuses to start next to another one.
 - `BLOCKED` in the results means the test picked a bad spot, not that the widget failed.

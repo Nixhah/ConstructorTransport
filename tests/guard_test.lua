@@ -20,6 +20,7 @@ local lane ---@type Lane the one whose coroutine is running
 local out, setup
 local flights = {}
 local finishedAll = false
+local cleaning = {} ---@type table<integer, boolean> destroyed on purpose
 
 local function log(...)
 	out:write(string.format(...), "\n")
@@ -100,6 +101,7 @@ end
 
 local function cleanUp()
 	for _, id in ipairs(laneUnits()) do
+		cleaning[id] = true
 		Spring.GiveOrderToUnit(id, CMD.SELFD, {}, {})
 	end
 	waitUntil(function()
@@ -125,6 +127,9 @@ end
 local function row(con, count, gap)
 	for i = 1, count do
 		build(con, "armwin", lane.x + gap * i, lane.z, i > 1)
+	end
+	if count == 1 then -- the last job is never flown to
+		Spring.GiveOrderToUnit(con, CMD.MOVE, { lane.x + gap, Spring.GetGroundHeight(lane.x + gap, lane.z + 100), lane.z + 100 }, { "shift" })
 	end
 end
 
@@ -153,6 +158,26 @@ local function race(conName, count, gap)
 	return times, trips
 end
 
+local function mixed(conName, buildings)
+	local con = spawn(conName, lane.x, lane.z)
+	guarded(con)
+	lane.interruptions = 0
+	for i, name in ipairs(buildings) do
+		local options = UnitDefs[Spring.GetUnitDefID(con)].buildOptions
+		local wanted = UnitDefNames[name:gsub("^arm", conName:sub(1, 3))]
+		local known = false
+		for _, id in ipairs(options) do
+			known = known or wanted ~= nil and wanted.id == id
+		end
+		build(con, known and wanted.name or conName:sub(1, 3) .. "win", lane.x + 550 * i, lane.z + (i % 2) * 150, i > 1)
+	end
+	wait(30)
+	waitUntil(function()
+		return idle(con)
+	end, 9000)
+	check(conName .. " is never interrupted at work", lane.interruptions == 0 and lane.unloads > 0, lane.interruptions .. " times, " .. lane.unloads .. " trips")
+end
+
 local scenarios = {
 	function()
 		local times, trips = race("armck", 4, 700)
@@ -167,6 +192,60 @@ local scenarios = {
 	function()
 		local _, trips = race("armck", 4, 100)
 		check("no flights between close jobs", trips == 0, trips .. " trips")
+	end,
+	-- the last job is walked to, so that the constructor can be selected and given more
+	function()
+		local con = spawn("armck", lane.x, lane.z)
+		local transport = guarded(con)
+		build(con, "armwin", lane.x + 900, lane.z)
+		wait(30)
+		waitUntil(function()
+			return idle(con)
+		end, 3000)
+		check("last job is walked to", lane.loads == 0, string.format("%d loads, %d built", lane.loads, lane.finished))
+
+		-- also with something to clear away first, which the engine turns into two orders
+		local x, z = lane.x + 900, lane.z + 200
+		Spring.GiveOrderToUnit(con, CMD.MOVE, { lane.x, Spring.GetGroundHeight(lane.x, lane.z), lane.z }, {})
+		Spring.GiveOrderToUnit(transport, CMD.STOP, {}, {})
+		waitUntil(function()
+			return idle(con) and math.diag((Spring.GetUnitPosition(con)) - lane.x, 0) < 60
+		end, 3000)
+		lane.loads = 0
+		Spring.GiveOrderToUnit(transport, CMD.GUARD, { con }, {})
+		wait(120)
+		Spring.SendCommands(string.format("give 1 armllt_dead %d @%d,%d,%d", Spring.GetMyTeamID(), x, Spring.GetGroundHeight(x, z), z))
+		waitUntil(function()
+			return #Spring.GetFeaturesInCylinder(x, z, 40) > 0
+		end, 300)
+		local wrecks = #Spring.GetFeaturesInCylinder(x, z, 40)
+		build(con, "armwin", x, z)
+		wait(60)
+		local first = firstOrder(con)
+		waitUntil(function()
+			return idle(con)
+		end, 3000)
+		if wrecks == 0 then
+			log("SKIP\tanother lane cleared the wreck away")
+		end
+		check("last job with a wreck on it is walked to", lane.loads == 0, string.format("%d loads, %d wrecks, first order %s", lane.loads, wrecks, tostring(first)))
+
+		-- right click: the widget is loaded a second time to ask it directly, as there is no mouse here
+		local env = setmetatable({ WG = WG, widgetHandler = {} }, { __index = getfenv(1) })
+		env.widget = env
+		VFS.Include("LuaUI/Widgets/unit_transport_guard_constructor.lua", env, VFS.RAW)
+		env:SelectionChanged({ transport })
+		check("right click on a constructor guards", env:DefaultCommand("unit", con) == CMD.GUARD)
+		check("right click elsewhere is unchanged", env:DefaultCommand("unit", transport) == nil and env:DefaultCommand("feature", 1) == nil and env:DefaultCommand() == nil)
+		env:SelectionChanged({ transport, con })
+		check("right click with other units selected is unchanged", env:DefaultCommand("unit", con) == nil)
+	end,
+	-- buildings of all sizes: a constructor at work is left alone
+	function()
+		mixed("armck", { "armsolar", "armlab", "armllt", "armvp", "armwin" })
+	end,
+	function()
+		mixed("armcv", { "armap", "armestor", "armrad", "armmakr", "armsolar" })
 	end,
 	-- a job that cannot be reached on foot
 	function()
@@ -196,6 +275,7 @@ local scenarios = {
 		end
 		guarded(con)
 		build(con, "armwin", spot[1], spot[2])
+		Spring.GiveOrderToUnit(con, CMD.MOVE, { spot[1] + 60, Spring.GetGroundHeight(spot[1], spot[2]), spot[2] }, { "shift" })
 		wait(30)
 		waitUntil(function()
 			return idle(con)
@@ -298,7 +378,8 @@ local scenarios = {
 			return lane.unloads == 1
 		end, 900)
 		wait(60)
-		check("stopped passenger is set down", lane.unloads == 1 and idle(con), tostring(firstOrder(con)))
+		local x, _, z = Spring.GetUnitPosition(con)
+		check("stopped passenger is set down", lane.unloads == 1 and idle(con), string.format("%d loads, %d unloads, order %s, carried by %s, at %d,%d in lane %d,%d", lane.loads, lane.unloads, tostring(firstOrder(con)), tostring((Spring.GetUnitTransporter(con))), x or -1, z or -1, lane.x, lane.z))
 	end,
 	-- two transports, one constructor
 	function()
@@ -332,14 +413,15 @@ local function findLanes(count)
 	local spots = {}
 	for x = 300, Game.mapSizeX - LANE_LENGTH - 100, 200 do
 		for z = LANE_WIDTH / 2, Game.mapSizeZ - LANE_WIDTH / 2, 200 do
-			local rough = 0
+			local rough, wet = 0, false
 			for dx = -150, LANE_LENGTH, 150 do
 				for dz = -300, 300, 150 do
 					local _, _, _, slope = Spring.GetGroundNormal(x + dx, z + dz)
-					rough = rough + slope + (Spring.GetGroundHeight(x + dx, z + dz) < 5 and 1 or 0)
+					rough = rough + slope
+					wet = wet or Spring.GetGroundHeight(x + dx, z + dz) < 5
 				end
 			end
-			local usable = #Spring.GetUnitsInRectangle(x - 900, z - 900, x + LANE_LENGTH + 600, z + 900) == 0
+			local usable = not wet and #Spring.GetUnitsInRectangle(x - 900, z - 900, x + LANE_LENGTH + 600, z + 900) == 0
 			for _, spot in ipairs({ { 350, 0 }, { 700, 0 }, { 900, 0 }, { 1050, 0 }, { 1300, 0 }, { 1400, 0 }, { 1500, 0 }, { 2100, 0 }, { 2800, 0 }, { 1400, 300 }, { 700, 300 }, { 750, 200 } }) do
 				local px, pz = x + spot[1], z + spot[2]
 				local bx, by, bz = Spring.Pos2BuildPos(WIN, px, Spring.GetGroundHeight(px, pz), pz)
@@ -422,19 +504,72 @@ local function describePath(con)
 	return string.format("straight %d, path %s of %d points, %d long, ends %d short", math.diag(job[1] - x, job[3] - z), path and "found" or "nil", #points, length, math.diag(job[1] - fx, job[3] - fz))
 end
 
-function widget:UnitCommand(unitID, unitDefID, unitTeam, cmdID, params)
+---Reports a constructor that is called away from a building it has started.
+local working = {} ---@type table<integer, integer>
+local function checkInterruption(unitID, how)
+	local target = working[unitID]
+	local l = laneOf(unitID)
+	if l and target and Spring.ValidUnitID(target) and Spring.GetUnitIsBeingBuilt(target) then
+		l.interruptions = (l.interruptions or 0) + 1
+		local x, y, z = Spring.GetUnitPosition(unitID)
+		local tx, ty, tz = Spring.GetUnitPosition(target)
+		local ud = UnitDefs[Spring.GetUnitDefID(target)]
+		log("INTERRUPTED\t%s, %s building %s\tdistance %d, height %d, radius def %.0f unit %.0f build %.0f, range %d, progress %.2f", l.name or "?", how, ud.name, math.diag(x - tx, z - tz), y - ty, ud.radius, Spring.GetUnitRadius(target), ud.buildeeBuildRadius or -9, UnitDefs[Spring.GetUnitDefID(unitID)].buildDistance, select(2, Spring.GetUnitIsBeingBuilt(target)))
+	end
+end
+
+local function trackWork()
+	for _, unitID in ipairs(Spring.GetTeamUnits(Spring.GetMyTeamID())) do
+		local target = Spring.GetUnitIsBuilding(unitID)
+		if target and laneOf(unitID) then
+			working[unitID] = target
+		end
+	end
+end
+
+---Every order of the units in the lane, for finding out what happened: set lane.trace.
+local function trace(unitID, what, cmdID, params, tag)
+	local l = laneOf(unitID)
+	if l and l.trace then
+		local queue = {}
+		for i, c in ipairs(Spring.GetUnitCommands(unitID, 6) or {}) do
+			queue[i] = c.id .. "#" .. c.tag
+		end
+		log("TRACE\tframe %d %s %s %d(%s)#%s\tqueue %s", Spring.GetGameFrame(), UnitDefs[Spring.GetUnitDefID(unitID)].name, what, cmdID, table.concat(params or {}, ","), tostring(tag), table.concat(queue, " "))
+	end
+end
+
+function widget:UnitCmdDone(unitID, unitDefID, unitTeam, cmdID, params, options, tag)
+	trace(unitID, "done", cmdID, params, tag)
+end
+
+function widget:UnitCommand(unitID, unitDefID, unitTeam, cmdID, params, options, tag)
+	trace(unitID, "gets", cmdID, params, tag)
 	local l = cmdID == CMD.INSERT and laneOf(unitID)
+	if cmdID == CMD.WAIT and unitTeam == Spring.GetMyTeamID() then
+		checkInterruption(unitID, "held")
+	end
 	if l and (params[2] == CMD.LOAD_UNITS or params[2] == GameCMD.TRANSPORT_LOAD_UNIT) then
 		l.orderedAt = Spring.GetGameFrame()
 		l.fromX, _, l.fromZ = Spring.GetUnitPosition(unitID)
 		l.path = describePath(params[4])
+		checkInterruption(params[4], "called")
+	end
+end
+
+function widget:UnitDestroyed(unitID, unitDefID, unitTeam, attackerID, attackerDefID)
+	local l = unitTeam == Spring.GetMyTeamID() and not cleaning[unitID] and laneOf(unitID)
+	if l then
+		log("DIED\t%s, frame %d: %s in lane %d,%d by %s", l.name or "?", Spring.GetGameFrame(), UnitDefs[unitDefID].name, l.x, l.z, attackerDefID and UnitDefs[attackerDefID].name or "nobody")
 	end
 end
 
 function widget:UnitLoaded(unitID)
+	checkInterruption(unitID, "lifted")
 	local l = laneOf(unitID)
 	if l then
 		l.loads = l.loads + 1
+		trace(unitID, "LOADED", 0)
 		l.loadedAt = Spring.GetGameFrame()
 		l.loadX, _, l.loadZ = Spring.GetUnitPosition(unitID)
 	end
@@ -444,6 +579,7 @@ function widget:UnitUnloaded(unitID)
 	local l = laneOf(unitID)
 	if l and l.loadedAt then
 		l.unloads = l.unloads + 1
+		trace(unitID, "UNLOADED", 0)
 		local x, _, z = Spring.GetUnitPosition(unitID)
 		flights[#flights + 1] = string.format("%s, frame %d\t", l.name, Spring.GetGameFrame()) .. string.format("ride %4d elmos in %.1f s\tpickup from %d elmos in %.1f s", math.diag(x - l.loadX, z - l.loadZ), (Spring.GetGameFrame() - l.loadedAt) / 30, math.diag(l.loadX - (l.fromX or 0), l.loadZ - (l.fromZ or 0)), (l.loadedAt - l.orderedAt) / 30) .. "\t" .. (l.path or "")
 	end
@@ -470,6 +606,7 @@ function widget:GameFrame()
 	if resume(setup) then
 		return
 	end
+	trackWork()
 	local busy = false
 	for i, thread in ipairs(threads) do
 		lane = lanes[i]

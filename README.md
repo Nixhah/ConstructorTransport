@@ -1,10 +1,13 @@
 # BARcontransai
 
 A widget for [Beyond All Reason](https://www.beyondallreason.info/) that makes light transports useful as constructor
-taxis. Tell a light transport to **guard** a constructor, and it carries the constructor between its queued jobs.
+taxis. **Right-click a constructor** with a light transport to guard it, and the transport carries the constructor between its queued jobs.
 
 - **Only when it pays:** it compares walking time with the whole flight, pickup and landing included. For jobs close
   together the constructor just walks.
+- **Never in the way of work:** a constructor that is building, repairing or reclaiming is left alone until it is done.
+- **The last job is walked to:** passengers cannot be selected, so the constructor stays on the ground when only one job
+  is left, ready to be given more. If that job cannot be reached on foot, queue something after it.
 - **Good landing spots:** in build range of the job, off the spots you are about to build on, and where possible in range
   of the next job too.
 - **Reaches everything:** jobs on plateaus or islands that cannot be reached on foot are flown to.
@@ -23,7 +26,7 @@ Four wind turbines in a row, bot constructor, time until everything is built, in
 | --- | --- | --- |
 | 100 | 89 s | 89 s (no flights) |
 | 350 | 121 s | 99 s |
-| 700 | 159 s | 111 s |
+| 700 | 159 s | 122 s |
 
 **Status: tested in the headless engine with the T1 constructors and light transports of all three factions, on three
 maps. Not yet tested in real play.**
@@ -33,13 +36,15 @@ maps. Not yet tested in real play.**
 Copy `unit_transport_guard_constructor.lua` into `LuaUI/Widgets/` in your BAR data folder and start a game. For the Linux
 flatpak that is `~/.var/app/info.beyondallreason.bar/data/LuaUI/Widgets/`. To go back, delete the file.
 
-Then select a light transport, press the guard key and click a constructor.
+Then select a light transport and right-click a constructor. Without this widget a right click loads the constructor at
+once, even in the middle of a job; to do that, use the load command. The guard command works as well.
 
 Some online games do not allow widgets that control units. The widget does not load there.
 
 ## Settings
 
-The numbers at the top of the file can be changed, such as `MIN_SAVING`, the seconds a flight has to save.
+The numbers at the top of the file can be changed, such as `MIN_SAVING`, the seconds a flight has to
+save. `GUARD_ON_RIGHT_CLICK = false` makes a right click load again.
 
 ## License
 
