@@ -199,8 +199,12 @@ local function assist(ownTransport)
 		end, 9000)
 		times[turn] = (Spring.GetGameFrame() - start) / 30
 		if turn == 2 then
-			check(name .. " is flown along", lane.watchLoads >= (ownTransport and 2 or 1), lane.watchLoads .. " flights")
-			check(name .. " helps", lane.helped >= 2, "with " .. lane.helped .. " of 3")
+			if ownTransport then
+				check(name .. " is flown along", lane.watchLoads >= 2, lane.watchLoads .. " flights")
+				check(name .. " helps", lane.helped >= 2, "with " .. lane.helped .. " of 3")
+			else
+				check(name .. " is left to walk", lane.watchLoads == 0 and lane.loads > 0, lane.watchLoads .. " of " .. lane.loads .. " flights")
+			end
 		end
 		wait(600)
 		local x, _, z = Spring.GetUnitPosition(leader)
@@ -259,7 +263,7 @@ local scenarios = {
 		env:SelectionChanged({ transport, con })
 		check("right click with other units selected is unchanged", env:DefaultCommand("unit", con) == nil)
 	end,
-	-- an assistant with a transport of its own, then one that shares the transport of its leader
+	-- an assistant with a transport of its own, then one whose leader has the only transport
 	function()
 		assist(true)
 	end,

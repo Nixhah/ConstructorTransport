@@ -27,6 +27,8 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
 - While a leader works, the engine puts a repair order for the same building in front of its assistants' guard order.
   `leaderOf` and `readJobs` look past it. Assistants walk back to a leader that is on its way, so they are flown to its
   job only when it is there or is flown there itself.
+- A transport carries only the constructor it guards. Fetching the assistants of that constructor too was built in 0.4 and
+  removed at the user's request.
 - Trees block landing. In a forest every simple spot near a job can be taken, so a landing spot is picked before the
   pickup is ordered; without one the constructor walks.
 - `WAIT` toggles. Never give it twice before the first has arrived (`grace`).

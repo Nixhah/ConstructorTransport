@@ -5,7 +5,7 @@ function widget:GetInfo()
 		name = "Transport Constructor Guard",
 		desc = "Light transports told to guard a constructor carry it between its queued jobs when that beats walking",
 		author = "Nixhah",
-		version = "0.4",
+		version = "0.5",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
 		layer = -3, -- its right click comes before the one of Tractor Beam Load (-2)
@@ -17,8 +17,8 @@ end
 -- How it works
 --   The guard order itself is the assignment, and stays in the transport's queue. Loads and unloads are inserted
 --   in front of it, so any plain order from the player takes the transport back, and the guard resumes by itself.
---   A constructor that guards another one belongs where that one works. It is flown there by its own transport, or by
---   the one of its leader whenever the leader does not need it.
+--   A constructor that guards another one belongs where that one works. The transport
+--   that guards it flies it there. A transport never carries anyone but the constructor it guards.
 --   The constructor is held with WAIT from just before pickup until it is set down. That makes it stand still, and
 --   the engine clears the queue of a unit that is set down unless WAIT is in front (CUnit::DetachUnit).
 --   BAR's Preserve Commands widget still rewrites the queue then, without orders that target a unit, so the whole
@@ -143,7 +143,6 @@ end
 ---@field ordered integer frame of the last order to the transport
 ---@field tries integer unload orders given
 ---@field jobKey string? the job the drop was picked for
----@field guardee integer what the transport guards: the constructor, or the one it assists
 ---@field dropX number? where it is being set down
 ---@field dropZ number?
 
@@ -717,9 +716,6 @@ local function updatePickup(transportID, trip, guard, frame)
 	local working = isWorking(constructorID)
 	if working or (frame + transportID) % CHECK_FRAMES == 0 then
 		local job, nextJob = readJobs(constructorID, passenger)
-		if trip.guardee ~= constructorID and leaderOf(constructorID) ~= trip.guardee then
-			job = nil -- it was an assistant, and has got other orders
-		end
 		local x, y, z = spGetUnitPosition(constructorID)
 		if working or not job or isInReach(x, y, z, job) then
 			-- also cancels a load that has not arrived yet: it is seen in the queue later
@@ -792,7 +788,7 @@ local function updateTrips(frame)
 		local carrier = spGetUnitTransporter(constructorID)
 		if not spValidUnitID(constructorID) then
 			endTrip(transportID)
-		elseif not guard or guard.target ~= trip.guardee then
+		elseif not guard or guard.target ~= constructorID then
 			endTrip(transportID) -- the player has other plans
 		elseif carrier == transportID then
 			if not trip.loaded then
@@ -813,9 +809,8 @@ local function updateTrips(frame)
 	end
 end
 
-local function newTrip(transportID, guardee, constructorID, loaded, frame, jobKey)
+local function newTrip(transportID, constructorID, loaded, frame, jobKey)
 	trips[transportID] = {
-		guardee = guardee,
 		constructorID = constructorID,
 		loaded = loaded,
 		started = frame,
@@ -896,58 +891,29 @@ local function rate(transportID, transport, constructorID, frame)
 end
 
 local function findWork(frame)
-	local idle = {} ---@type table<integer, integer> transport -> what it guards
-	local hasTransport = {} ---@type table<integer, boolean> constructors with one of their own
-	for transportID in pairs(transports) do
-		local guard = readGuard(transportID)
-		if guard and builders[guard.target] and not Spring.GetUnitIsBeingBuilt(transportID) then
-			hasTransport[guard.target] = true
-			if not trips[transportID] and not guard.loads[1] and not guard.unloads[1] then
-				idle[transportID] = guard.target
-			end
-		end
-	end
-	if not next(idle) then
-		return
-	end
-	local assistants = {} ---@type table<integer, integer[]> by the constructor they guard
-	for constructorID in pairs(builders) do
-		local leaderID = leaderOf(constructorID)
-		if leaderID and not hasTransport[constructorID] then
-			assistants[leaderID] = assistants[leaderID] or {}
-			table.insert(assistants[leaderID], constructorID)
-		end
-	end
-
 	local best = {} ---@type table<integer, { transportID: integer, saving: number, jobKey: string }> by constructor
-	for transportID, guardee in pairs(idle) do
-		local transport = transports[transportID]
-		local cargo = Spring.GetUnitIsTransporting(transportID)
-		local cargoID = cargo and cargo[1]
-		if cargoID then
-			local belongs = cargoID == guardee or builders[cargoID] and leaderOf(cargoID) == guardee
-			if belongs and frame >= (coolDown[cargoID] or 0) then
-				newTrip(transportID, guardee, cargoID, true, frame)
-			end
-		else
-			-- its own constructor first, then the assistant that gains the most
-			local pickID = guardee
-			local saving, jobKey = rate(transportID, transport, guardee, frame)
-			if not saving then
-				for _, assistantID in ipairs(assistants[guardee] or {}) do
-					local gain, key = rate(transportID, transport, assistantID, frame)
-					if gain and (not saving or gain > saving) then
-						pickID, saving, jobKey = assistantID, gain, key
-					end
+	for transportID, transport in pairs(transports) do
+		local cmdID, _, _, constructorID = spGetUnitCurrentCommand(transportID, 1)
+		if
+			cmdID == CMD_GUARD
+			and not trips[transportID]
+			and builders[constructorID]
+			and not Spring.GetUnitIsBeingBuilt(transportID)
+		then
+			if spGetUnitTransporter(constructorID) == transportID then
+				if frame >= (coolDown[constructorID] or 0) then
+					newTrip(transportID, constructorID, true, frame)
 				end
-			end
-			if saving and (not best[pickID] or saving > best[pickID].saving) then
-				best[pickID] = { transportID = transportID, guardee = guardee, saving = saving, jobKey = jobKey }
+			else
+				local saving, jobKey = rate(transportID, transport, constructorID, frame)
+				if saving and (not best[constructorID] or saving > best[constructorID].saving) then
+					best[constructorID] = { transportID = transportID, saving = saving, jobKey = jobKey }
+				end
 			end
 		end
 	end
 	for constructorID, pick in pairs(best) do
-		newTrip(pick.transportID, pick.guardee, constructorID, false, frame, pick.jobKey)
+		newTrip(pick.transportID, constructorID, false, frame, pick.jobKey)
 		insertFirst(pick.transportID, CMD_LOAD_UNITS, constructorID)
 	end
 end
