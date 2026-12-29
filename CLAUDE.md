@@ -50,3 +50,10 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
 - `WIDGET=path` tests another version, such as one with `MIN_SAVING = -20`, which flies nearly always.
 - **One engine at a time**, about 4 GB each. The script refuses to start next to another one.
 - `BLOCKED` in the results means the test picked a bad spot, not that the widget failed.
+
+## BAR widget hub
+
+- `hub/` holds the cover, manifest, README and pull request text for `beyond-all-reason/BAR-widgets`.
+  `tools/package_hub.py .local/BAR-widgets` copies them and the widget into a clone and checks them.
+- For a new version raise `version` in the widget and the manifest, and `last_updated`.
+- BAR's `AI_POLICY.md` requires disclosing AI-written code, testing by the user in game, and no AI-generated media.

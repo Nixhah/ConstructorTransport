@@ -5,7 +5,7 @@ function widget:GetInfo()
 		name = "Transport Constructor Guard",
 		desc = "Light transports told to guard a constructor carry it between its queued jobs when that beats walking",
 		author = "Nixhah",
-		version = "0.5",
+		version = "1.0.0",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
 		layer = -3, -- its right click comes before the one of Tractor Beam Load (-2)
