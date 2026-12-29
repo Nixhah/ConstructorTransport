@@ -5,7 +5,7 @@ function widget:GetInfo()
 		name = "Transport Constructor Guard",
 		desc = "Light transports told to guard a constructor carry it between its queued jobs when that beats walking",
 		author = "Nixhah",
-		version = "0.3",
+		version = "0.4",
 		date = "December 2026",
 		license = "GNU GPL, v2 or later",
 		layer = -3, -- its right click comes before the one of Tractor Beam Load (-2)
@@ -17,6 +17,8 @@ end
 -- How it works
 --   The guard order itself is the assignment, and stays in the transport's queue. Loads and unloads are inserted
 --   in front of it, so any plain order from the player takes the transport back, and the guard resumes by itself.
+--   A constructor that guards another one belongs where that one works. It is flown there by its own transport, or by
+--   the one of its leader whenever the leader does not need it.
 --   The constructor is held with WAIT from just before pickup until it is set down. That makes it stand still, and
 --   the engine clears the queue of a unit that is set down unless WAIT is in front (CUnit::DetachUnit).
 --   BAR's Preserve Commands widget still rewrites the queue then, without orders that target a unit, so the whole
@@ -35,6 +37,8 @@ local MAX_UNLOAD_TRIES = 4
 local MAX_REMAINING_WALK = 400 -- elmos to walk at most from a landing spot that is out of reach
 local NO_SPOT_FRAMES = 2 * 30 -- before looking for a landing spot again when there was none
 local LIGHT_TRANSPORT_MASS = 750
+local MAX_GUARD_CHAIN = 4 -- constructors guarding constructors guarding constructors
+local LEAD_TIME = 8 -- seconds ahead a leader on foot is met
 local LOOKAHEAD = 12 -- orders of the constructor that are looked at
 
 local CMD_GUARD = CMD.GUARD
@@ -139,6 +143,9 @@ end
 ---@field ordered integer frame of the last order to the transport
 ---@field tries integer unload orders given
 ---@field jobKey string? the job the drop was picked for
+---@field guardee integer what the transport guards: the constructor, or the one it assists
+---@field dropX number? where it is being set down
+---@field dropZ number?
 
 ---@class Hold a constructor that is, or is about to be, held with WAIT
 ---@field ordered integer frame of the last WAIT given or taken back
@@ -147,6 +154,7 @@ end
 
 local myTeamID = Spring.GetMyTeamID()
 local transports = {} ---@type table<integer, LightTransport> own light transports
+local builders = {} ---@type table<integer, Passenger> own constructors
 local trips = {} ---@type table<integer, Trip> by transport
 local holds = {} ---@type table<integer, Hold> by constructor
 local restores = {} ---@type table<integer, table[]> queues to give back on the next frame, by constructor
@@ -273,11 +281,87 @@ local function isClearing(command, following)
 	return abs(x - following.params[1]) < margin and abs(z - following.params[3]) < margin
 end
 
+---Matches the engine, which measures build range in 3D.
+local function isInReach(x, y, z, job)
+	local dx, dy, dz = x - job.x, y - spGetGroundHeight(job.x, job.z), z - job.z
+	local reach = max(job.reach, 48)
+	return dx * dx + dy * dy + dz * dz <= reach * reach
+end
+
+local function isOnTrip(constructorID)
+	for _, trip in pairs(trips) do
+		if trip.constructorID == constructorID then
+			return true
+		end
+	end
+	return false
+end
+
+---While a leader works, the engine puts an order of its own in front of the guard order: to repair the same building.
+local function isHelping(cmdID, targetID, leaderID)
+	if not isTargetJob[cmdID] or not targetID or not spValidUnitID(leaderID) then
+		return false
+	end
+	local _, leaderTarget = Spring.GetUnitWorkerTask(leaderID)
+	return leaderTarget == targetID
+end
+
+---Whom a constructor assists.
+---@return integer?
+local function leaderOf(constructorID)
+	local first = isWaiting(constructorID) and holds[constructorID] and 2 or 1
+	local cmdID, _, _, targetID = spGetUnitCurrentCommand(constructorID, first)
+	if cmdID == CMD_GUARD then
+		return targetID
+	end
+	local nextID, _, _, leaderID = spGetUnitCurrentCommand(constructorID, first + 1)
+	return nextID == CMD_GUARD and isHelping(cmdID, targetID, leaderID) and leaderID or nil
+end
+
+local readJobs ---@type function
+
+---Where a constructor has to be to assist another: where that one works or is flown to, else where it is.
+---@return Job? job
+---@return Job? nextJob
+---@return table[]? commands of the one it assists
+local function readGuardJobs(leaderID, passenger, depth)
+	local ud = spValidUnitID(leaderID) and UnitDefs[spGetUnitDefID(leaderID)]
+	if not ud or not ud.isBuilder or ud.speed == 0 or depth > MAX_GUARD_CHAIN then
+		return nil
+	end
+	local leader = constructor[ud.id] or { range = ud.buildDistance, speed = ud.speed }
+	local job, nextJob, commands = readJobs(leaderID, leader, depth)
+	local x, y, z = spGetUnitPosition(leaderID)
+
+	-- the same place, but in reach of the assistant
+	local function shared(place)
+		return place
+			and {
+				key = "guard:" .. place.key,
+				x = place.x,
+				z = place.z,
+				reach = place.reach > leader.range and place.reach - leader.range + passenger.range or passenger.range,
+			}
+	end
+
+	if job and (spGetUnitTransporter(leaderID) or isOnTrip(leaderID) or isInReach(x, y, z, job)) then
+		return shared(job), shared(nextJob), commands
+	end
+	if job then
+		-- it walks: meet it on the way, as assistants would walk back to it from its job
+		local distance = max(1, distance2D(x, z, job.x, job.z))
+		local ahead = min(1, leader.speed * LEAD_TIME / distance)
+		x, z = x + (job.x - x) * ahead, z + (job.z - z) * ahead
+	end
+	local key = string.format("%d:%d:%d", leaderID, math.floor(x / 256), math.floor(z / 256))
+	return shared({ key = key, x = x, z = z, reach = 0 }), nil, commands
+end
+
 ---The current job and the one after it, and the orders they come from.
 ---@return Job? job
 ---@return Job? nextJob
 ---@return table[]? commands
-local function readJobs(constructorID, passenger)
+function readJobs(constructorID, passenger, depth)
 	local commands = spGetUnitCommands(constructorID, LOOKAHEAD)
 	if not commands then
 		return nil
@@ -289,7 +373,18 @@ local function readJobs(constructorID, passenger)
 			if i > 1 or not holds[constructorID] then
 				return job, nil, commands -- the player's own
 			end
-		elseif not command.options.internal and not isClearing(command, commands[i + 1]) then -- the engine's own steps lead to the order behind them
+		elseif
+			not command.options.internal
+			and not isClearing(command, commands[i + 1])
+			and not (
+				commands[i + 1]
+				and commands[i + 1].id == CMD_GUARD
+				and isHelping(command.id, command.params[1], commands[i + 1].params[1])
+			)
+		then -- the engine's own steps lead to the order behind them
+			if command.id == CMD_GUARD and not job then
+				return readGuardJobs(command.params[1], passenger, (depth or 0) + 1)
+			end
 			local found = jobOf(command, passenger)
 			if job or not found then
 				return job, found, commands
@@ -303,13 +398,6 @@ end
 ---Building, repairing, reclaiming or resurrecting right now: not to be disturbed.
 local function isWorking(unitID)
 	return Spring.GetUnitWorkerTask(unitID) ~= nil
-end
-
----Matches the engine, which measures build range in 3D.
-local function isInReach(x, y, z, job)
-	local dx, dy, dz = x - job.x, y - spGetGroundHeight(job.x, job.z), z - job.z
-	local reach = max(job.reach, 48)
-	return dx * dx + dy * dy + dz * dz <= reach * reach
 end
 
 --------------------------------------------------------------------------------
@@ -465,7 +553,12 @@ end
 ---@return number? remaining elmos left to walk from there
 local function pickDrop(transportID, transport, constructorID, passenger, job, nextJob, commands)
 	local fromX, _, fromZ = spGetUnitPosition(transportID)
-	local planned = plannedBuildings(commands)
+	local planned = plannedBuildings(commands or {})
+	for otherID, trip in pairs(trips) do
+		if otherID ~= transportID and trip.dropX then
+			planned[#planned + 1] = { x = trip.dropX, z = trip.dropZ, halfX = passenger.radius, halfZ = passenger.radius }
+		end
+	end
 	local bestX, bestZ, bestCost, bestRemaining
 
 	local function try(radius, steps)
@@ -624,6 +717,9 @@ local function updatePickup(transportID, trip, guard, frame)
 	local working = isWorking(constructorID)
 	if working or (frame + transportID) % CHECK_FRAMES == 0 then
 		local job, nextJob = readJobs(constructorID, passenger)
+		if trip.guardee ~= constructorID and leaderOf(constructorID) ~= trip.guardee then
+			job = nil -- it was an assistant, and has got other orders
+		end
 		local x, y, z = spGetUnitPosition(constructorID)
 		if working or not job or isInReach(x, y, z, job) then
 			-- also cancels a load that has not arrived yet: it is seen in the queue later
@@ -681,6 +777,7 @@ local function updateDelivery(transportID, trip, guard, frame)
 	if not x then
 		x, z = pickDropHere(transportID, constructorID, passenger)
 	end
+	trip.dropX, trip.dropZ = x, z
 	insertFirst(transportID, CMD_UNLOAD_UNIT, x, spGetGroundHeight(x, z), z)
 	removeTags(transportID, guard.unloads)
 	trip.jobKey = jobKey
@@ -695,7 +792,7 @@ local function updateTrips(frame)
 		local carrier = spGetUnitTransporter(constructorID)
 		if not spValidUnitID(constructorID) then
 			endTrip(transportID)
-		elseif not guard or guard.target ~= constructorID then
+		elseif not guard or guard.target ~= trip.guardee then
 			endTrip(transportID) -- the player has other plans
 		elseif carrier == transportID then
 			if not trip.loaded then
@@ -716,8 +813,9 @@ local function updateTrips(frame)
 	end
 end
 
-local function newTrip(transportID, constructorID, loaded, frame, jobKey)
+local function newTrip(transportID, guardee, constructorID, loaded, frame, jobKey)
 	trips[transportID] = {
+		guardee = guardee,
 		constructorID = constructorID,
 		loaded = loaded,
 		started = frame,
@@ -727,59 +825,130 @@ local function newTrip(transportID, constructorID, loaded, frame, jobKey)
 	}
 end
 
+---Seconds until a constructor is done with what it builds, nil if it builds nothing.
+local function timeLeft(constructorID)
+	local buildingID = Spring.GetUnitIsBuilding(constructorID)
+	local isBuilt, progress = false, nil
+	if buildingID then
+		isBuilt, progress = Spring.GetUnitIsBeingBuilt(buildingID)
+	end
+	if not isBuilt or not progress then
+		return nil
+	end
+	local speed = UnitDefs[spGetUnitDefID(constructorID)].buildSpeed
+	return UnitDefs[spGetUnitDefID(buildingID)].buildTime * (1 - progress) / max(1, speed)
+end
+
+---The leader is gone from this place before the assistant arrives: better wait and fly to the next one.
+local function comesTooLate(transportID, transport, constructorID, job, nextJob)
+	local leaderID = leaderOf(constructorID)
+	if not leaderID or not nextJob or distance2D(job.x, job.z, nextJob.x, nextJob.z) < nextJob.reach + job.reach then
+		return false
+	end
+	local left = timeLeft(leaderID)
+	if not left then
+		return false
+	end
+	local x, _, z = spGetUnitPosition(constructorID)
+	local tx, _, tz = spGetUnitPosition(transportID)
+	local way = distance2D(tx, tz, x, z) + distance2D(x, z, job.x, job.z)
+	return left < way / transport.speed + HANDLING_TIME
+end
+
+---@return number? saving seconds, nil if there is nothing to do for this constructor
+---@return string? jobKey
+local function rate(transportID, transport, constructorID, frame)
+	local passenger = builders[constructorID]
+	if
+		not passenger
+		or frame < (coolDown[constructorID] or 0)
+		or spGetUnitTransporter(constructorID)
+		or holds[constructorID]
+		or restores[constructorID]
+		or isOnTrip(constructorID)
+		or Spring.GetUnitIsBeingBuilt(constructorID)
+		or Spring.GetUnitIsStunned(constructorID)
+		or isWorking(constructorID)
+		or not canCarry(transportID, transport, constructorID, passenger)
+	then
+		return nil
+	end
+	local job, nextJob, commands = readJobs(constructorID, passenger)
+	if
+		not job
+		or wasJustDelivered(constructorID, job, frame)
+		or comesTooLate(transportID, transport, constructorID, job, nextJob)
+	then
+		return nil
+	end
+	local saving = savingOf(transportID, transport, constructorID, passenger, job, nextJob)
+	if not saving then
+		return nil
+	end
+	-- no pickup without a place to go: only the walk that is left can spoil it
+	local x, _, remaining = pickDrop(transportID, transport, constructorID, passenger, job, nextJob, commands)
+	saving = x and (remaining == 0 or saving < HUGE) and saving - remaining / passenger.speed
+	if not saving or saving < MIN_SAVING then
+		coolDown[constructorID] = frame + NO_SPOT_FRAMES
+		return nil
+	end
+	return saving, job.key
+end
+
 local function findWork(frame)
+	local idle = {} ---@type table<integer, integer> transport -> what it guards
+	local hasTransport = {} ---@type table<integer, boolean> constructors with one of their own
+	for transportID in pairs(transports) do
+		local guard = readGuard(transportID)
+		if guard and builders[guard.target] and not Spring.GetUnitIsBeingBuilt(transportID) then
+			hasTransport[guard.target] = true
+			if not trips[transportID] and not guard.loads[1] and not guard.unloads[1] then
+				idle[transportID] = guard.target
+			end
+		end
+	end
+	if not next(idle) then
+		return
+	end
+	local assistants = {} ---@type table<integer, integer[]> by the constructor they guard
+	for constructorID in pairs(builders) do
+		local leaderID = leaderOf(constructorID)
+		if leaderID and not hasTransport[constructorID] then
+			assistants[leaderID] = assistants[leaderID] or {}
+			table.insert(assistants[leaderID], constructorID)
+		end
+	end
+
 	local best = {} ---@type table<integer, { transportID: integer, saving: number, jobKey: string }> by constructor
-	for transportID, transport in pairs(transports) do
-		local cmdID, _, _, constructorID = spGetUnitCurrentCommand(transportID, 1)
-		if not trips[transportID] and cmdID == CMD_GUARD and spValidUnitID(constructorID) then
-			local passenger = constructor[spGetUnitDefID(constructorID)]
-			local carrier = spGetUnitTransporter(constructorID)
-			local rested = frame >= (coolDown[constructorID] or 0)
-			local mine = Spring.GetUnitTeam(constructorID) == myTeamID
-			if passenger and mine and rested then
-				if carrier == transportID then
-					newTrip(transportID, constructorID, true, frame)
-				elseif
-					not carrier
-					and not holds[constructorID]
-					and not restores[constructorID]
-					and not Spring.GetUnitIsBeingBuilt(constructorID)
-					and not Spring.GetUnitIsStunned(constructorID)
-					and not isWorking(constructorID)
-					and not Spring.GetUnitIsBeingBuilt(transportID)
-					and canCarry(transportID, transport, constructorID, passenger)
-				then
-					local job, nextJob, commands = readJobs(constructorID, passenger)
-					local saving = job
-						and not wasJustDelivered(constructorID, job, frame)
-						and savingOf(transportID, transport, constructorID, passenger, job, nextJob)
-					if saving then
-						-- no pickup without a place to go: only the walk that is left can spoil it
-						local x, _, remaining =
-							pickDrop(transportID, transport, constructorID, passenger, job, nextJob, commands)
-						saving = x and (remaining == 0 or saving < HUGE) and saving - remaining / passenger.speed
-						if not saving or saving < MIN_SAVING then
-							saving = nil
-							coolDown[constructorID] = frame + NO_SPOT_FRAMES
-						end
-					end
-					if saving and (not best[constructorID] or saving > best[constructorID].saving) then
-						best[constructorID] = { transportID = transportID, saving = saving, jobKey = job.key }
+	for transportID, guardee in pairs(idle) do
+		local transport = transports[transportID]
+		local cargo = Spring.GetUnitIsTransporting(transportID)
+		local cargoID = cargo and cargo[1]
+		if cargoID then
+			local belongs = cargoID == guardee or builders[cargoID] and leaderOf(cargoID) == guardee
+			if belongs and frame >= (coolDown[cargoID] or 0) then
+				newTrip(transportID, guardee, cargoID, true, frame)
+			end
+		else
+			-- its own constructor first, then the assistant that gains the most
+			local pickID = guardee
+			local saving, jobKey = rate(transportID, transport, guardee, frame)
+			if not saving then
+				for _, assistantID in ipairs(assistants[guardee] or {}) do
+					local gain, key = rate(transportID, transport, assistantID, frame)
+					if gain and (not saving or gain > saving) then
+						pickID, saving, jobKey = assistantID, gain, key
 					end
 				end
+			end
+			if saving and (not best[pickID] or saving > best[pickID].saving) then
+				best[pickID] = { transportID = transportID, guardee = guardee, saving = saving, jobKey = jobKey }
 			end
 		end
 	end
 	for constructorID, pick in pairs(best) do
-		-- another transport may be on its way already
-		local taken = false
-		for _, trip in pairs(trips) do
-			taken = taken or trip.constructorID == constructorID
-		end
-		if not taken then
-			newTrip(pick.transportID, constructorID, false, frame, pick.jobKey)
-			insertFirst(pick.transportID, CMD_LOAD_UNITS, constructorID)
-		end
+		newTrip(pick.transportID, pick.guardee, constructorID, false, frame, pick.jobKey)
+		insertFirst(pick.transportID, CMD_LOAD_UNITS, constructorID)
 	end
 end
 
@@ -814,10 +983,14 @@ local function addUnit(unitID, unitDefID, teamID)
 	if teamID == myTeamID and lightTransport[unitDefID] then
 		transports[unitID] = lightTransport[unitDefID]
 	end
+	if teamID == myTeamID and constructor[unitDefID] then
+		builders[unitID] = constructor[unitDefID]
+	end
 end
 
 local function forgetUnit(unitID)
 	transports[unitID] = nil
+	builders[unitID] = nil
 	holds[unitID] = nil
 	restores[unitID] = nil
 	coolDown[unitID] = nil
@@ -830,7 +1003,7 @@ local function forgetUnit(unitID)
 end
 
 local function reset()
-	transports, trips, holds, restores = {}, {}, {}, {}
+	transports, builders, trips, holds, restores = {}, {}, {}, {}, {}
 	coolDown, delivered, paths = {}, {}, {}
 	myTeamID = Spring.GetMyTeamID()
 	local units = Spring.GetTeamUnits(myTeamID)

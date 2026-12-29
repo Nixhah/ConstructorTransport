@@ -24,6 +24,9 @@ travel time. The widget is `unit_transport_guard_constructor.lua`; the comment a
 - Right click with a transport means load in BAR. The user expects guard, so `DefaultCommand` changes it.
 - Never pick up a constructor that works, nor one that has finished its last job. Do fly it *to* the last job: version 0.2
   did not, and the user reported that as a bug.
+- While a leader works, the engine puts a repair order for the same building in front of its assistants' guard order.
+  `leaderOf` and `readJobs` look past it. Assistants walk back to a leader that is on its way, so they are flown to its
+  job only when it is there or is flown there itself.
 - Trees block landing. In a forest every simple spot near a job can be taken, so a landing spot is picked before the
   pickup is ordered; without one the constructor walks.
 - `WAIT` toggles. Never give it twice before the first has arrived (`grace`).

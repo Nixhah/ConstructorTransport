@@ -7,6 +7,8 @@ taxis. **Right-click a constructor** with a light transport to guard it, and the
   together the constructor just walks.
 - **Never in the way of work:** a constructor that is building, repairing or reclaiming is left alone until it is done.
 - **Stays down when done:** after the last job the constructor is left on the ground, ready to be given more.
+- **Assistants come along:** a constructor that guards another constructor is flown to where that one works. With a
+  transport of its own it travels at the same time; otherwise the leader's transport comes back for it.
 - **Good landing spots:** in build range of the job, off the spots you are about to build on, and where possible in range
   of the next job too.
 - **Reaches everything:** jobs on plateaus or islands that cannot be reached on foot are flown to.
@@ -27,6 +29,8 @@ Four wind turbines in a row, bot constructor, time until everything is built, in
 | 100 | 89 s | 89 s (no flights) |
 | 350 | 121 s | 99 s |
 | 700 | 159 s | 111 s |
+
+A constructor with an assistant, three jobs 900 apart: 108 s walking, 73 s with one transport, 59 s with one each.
 
 **Status: tested in the headless engine with the T1 constructors and light transports of all three factions, on three
 maps. Not yet tested in real play.**

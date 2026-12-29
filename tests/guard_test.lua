@@ -176,6 +176,44 @@ local function mixed(conName, buildings)
 	check(conName .. " is never interrupted at work", lane.interruptions == 0 and lane.unloads > 0, lane.interruptions .. " times, " .. lane.unloads .. " trips")
 end
 
+local function assist(ownTransport)
+	local name = ownTransport and "assistant with a transport" or "assistant without a transport"
+	local times = {}
+	for turn = 1, 2 do
+		local leader = spawn("armck", lane.x, lane.z)
+		local helper = spawn(ownTransport and "armcv" or "armck", lane.x - 80, lane.z + 60)
+		if turn == 2 then
+			guarded(leader)
+			if ownTransport then
+				guarded(helper)
+			end
+		end
+		Spring.GiveOrderToUnit(helper, CMD.GUARD, { leader }, {})
+		lane.watch = helper
+		lane.watchLoads, lane.helped = 0, 0
+		local start = Spring.GetGameFrame()
+		row(leader, 3, 900)
+		wait(30)
+		waitUntil(function()
+			return idle(leader)
+		end, 9000)
+		times[turn] = (Spring.GetGameFrame() - start) / 30
+		if turn == 2 then
+			check(name .. " is flown along", lane.watchLoads >= (ownTransport and 2 or 1), lane.watchLoads .. " flights")
+			check(name .. " helps", lane.helped >= 2, "with " .. lane.helped .. " of 3")
+		end
+		wait(600)
+		local x, _, z = Spring.GetUnitPosition(leader)
+		local hx, _, hz = Spring.GetUnitPosition(helper)
+		if turn == 2 then
+			check(name .. " ends up at its leader", math.diag(x - hx, z - hz) < 350 and firstOrder(helper) == CMD.GUARD, string.format("%d away, order %s", math.diag(x - hx, z - hz), tostring(firstOrder(helper))))
+		end
+		lane.watch = nil
+		cleanUp()
+	end
+	log("RACE\t%s\t3 jobs 900 apart\twalking %.1f s\tcarried %.1f s", name, times[1], times[2])
+end
+
 local scenarios = {
 	function()
 		local times, trips = race("armck", 4, 700)
@@ -220,6 +258,36 @@ local scenarios = {
 		check("right click elsewhere is unchanged", env:DefaultCommand("unit", transport) == nil and env:DefaultCommand("feature", 1) == nil and env:DefaultCommand() == nil)
 		env:SelectionChanged({ transport, con })
 		check("right click with other units selected is unchanged", env:DefaultCommand("unit", con) == nil)
+	end,
+	-- an assistant with a transport of its own, then one that shares the transport of its leader
+	function()
+		assist(true)
+	end,
+	function()
+		assist(false)
+	end,
+	-- a chain, and two that guard each other
+	function()
+		local leader = spawn("armck", lane.x + 1500, lane.z)
+		local second = spawn("armck", lane.x, lane.z)
+		local third = spawn("armck", lane.x - 80, lane.z + 80)
+		guarded(second)
+		guarded(third)
+		build(leader, "armwin", lane.x + 1550, lane.z + 100)
+		Spring.GiveOrderToUnit(second, CMD.GUARD, { leader }, {})
+		Spring.GiveOrderToUnit(third, CMD.GUARD, { second }, {})
+		waitUntil(function()
+			return lane.unloads == 2
+		end, 1500)
+		wait(60)
+		local x = Spring.GetUnitPosition(second)
+		local x3 = Spring.GetUnitPosition(third)
+		check("a chain of assistants is flown", math.abs(x - lane.x - 1500) < 300 and math.abs(x3 - lane.x - 1500) < 400, string.format("%d and %d away, %d flights", x - lane.x - 1500, x3 - lane.x - 1500, lane.unloads))
+		Spring.GiveOrderToUnit(second, CMD.GUARD, { third }, {})
+		wait(300)
+		local before = lane.loads
+		wait(600)
+		check("two guarding each other stay put", lane.loads == before, lane.loads - before .. " flights")
 	end,
 	-- the job at hand is taken out of the queue
 	function()
@@ -522,7 +590,11 @@ end
 local function trackWork()
 	for _, unitID in ipairs(Spring.GetTeamUnits(Spring.GetMyTeamID())) do
 		local target = Spring.GetUnitIsBuilding(unitID)
-		if target and laneOf(unitID) then
+		local l = target and laneOf(unitID)
+		if l then
+			if l.watch == unitID and working[unitID] ~= target then
+				l.helped = l.helped + 1
+			end
 			working[unitID] = target
 		end
 	end
@@ -572,6 +644,9 @@ function widget:UnitLoaded(unitID)
 		l.loads = l.loads + 1
 		trace(unitID, "LOADED", 0)
 		l.loadedAt = Spring.GetGameFrame()
+		if l.watch == unitID then
+			l.watchLoads = l.watchLoads + 1
+		end
 		l.loadX, _, l.loadZ = Spring.GetUnitPosition(unitID)
 	end
 end
